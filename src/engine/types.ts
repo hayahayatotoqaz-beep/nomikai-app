@@ -36,7 +36,19 @@ export interface GameSettings {
   enabledGenres: PromptGenre[];
 }
 
-export type TurnPhase = 'turn_start' | 'choose_destination' | 'station_event' | 'finished';
+export type TurnPhase =
+  | 'turn_start'
+  | 'stepping'
+  | 'choose_branch'
+  | 'station_event'
+  | 'finished';
+
+export interface StepTransition {
+  fromId: string;
+  toId: string;
+  /** 毎ステップ増分されるキー（アニメーション発火トリガー） */
+  stepKey: number;
+}
 
 export interface ActiveBanner {
   id: string;
@@ -118,10 +130,14 @@ export interface GameState {
   awaitingExactPick: boolean;
   /** 振ったサイコロの出目一覧 */
   lastDiceRolls: number[];
-  /** 到達可能な駅ID → 経路配列 */
-  reachablePaths: Record<string, string[]>;
-  /** 最後に移動した経路（電車アニメーション用） */
-  lastMovePath: string[];
+  /** 残り移動マス数（頭上吹き出し「あと〇マス」表示用） */
+  remainingSteps: number;
+  /** 直前にいた駅ID（即Uターン防止・進行方向判定用） */
+  prevStationId: string | null;
+  /** 分岐点で選択可能な隣接駅ID一覧 */
+  branchOptions: string[];
+  /** 直近の1マス移動アニメーション情報 */
+  stepTransition: StepTransition | null;
   /** 止まったマスのイベント情報 */
   activeEvent: StationEventData | null;
   /** カットイン演出用バナー */
@@ -148,6 +164,7 @@ export type GameAction =
   | { type: 'CANCEL_EXACT_PICK' }
   | { type: 'ROLL_DICE'; forcedRolls?: number[] }
   | { type: 'PICK_EXACT_ROLL'; value: number }
-  | { type: 'MOVE_TO_STATION'; stationId: string; customPrompts?: PromptItem[] }
+  | { type: 'STEP_FORWARD'; customPrompts?: PromptItem[] }
+  | { type: 'CHOOSE_BRANCH'; stationId: string; customPrompts?: PromptItem[] }
   | { type: 'DELEGATE_RED_PROMPT'; targetPlayerId: string }
   | { type: 'RESOLVE_EVENT'; outcome?: 'clear' | 'pass'; replaceCardIndex?: number };

@@ -1,7 +1,7 @@
 import { Flag, X } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { RailwayBoard } from '../components/board/RailwayBoard';
-import { TurnControlPanel } from '../components/hud/TurnControlPanel';
+import { TurnControlPanel, type DiceAnimPhase } from '../components/hud/TurnControlPanel';
 import { StationEventModal } from '../components/modals/StationEventModal';
 import { getMapById } from '../data/maps';
 import type { PromptItem } from '../data/prompts';
@@ -18,14 +18,34 @@ interface GamePageProps {
   onFinishEarly: () => void;
 }
 
+const DICE_SPIN_MS = 800;
+const DICE_IMPACT_MS = 520;
+const STEP_HOP_MS = 300;
+const EVENT_OPEN_DELAY_MS = 160;
+
 export function GamePage({
   state,
   customPrompts,
   onDispatch,
   onFinishEarly,
 }: GamePageProps) {
-  const [isRollingAnim, setIsRollingAnim] = useState(false);
+  const [diceAnimPhase, setDiceAnimPhase] = useState<DiceAnimPhase>('idle');
   const [previewDice, setPreviewDice] = useState<number[]>([1]);
+  const [isHopping, setIsHopping] = useState(false);
+  const [eventModalReady, setEventModalReady] = useState(false);
+
+  const lastAnimatedStepKey = useRef<number>(state.stepTransition?.stepKey ?? 0);
+  const timersRef = useRef<number[]>([]);
+
+  const clearScheduledTimers = () => {
+    timersRef.current.forEach((id) => {
+      window.clearTimeout(id);
+      window.clearInterval(id);
+    });
+    timersRef.current = [];
+  };
+
+  useEffect(() => clearScheduledTimers, []);
 
   const board = useMemo(() => getMapById(state.settings.mapId), [state.settings.mapId]);
   const distancesToGoal = useMemo(
@@ -42,7 +62,7 @@ export function GamePage({
   const currentPlayer = state.players[state.currentPlayerIndex];
   const fever = isFeverTurn(state.currentTurn, state.settings.totalTurns);
 
-  // バナーの自動フェード（4.5秒後に閉じる・手動でも閉じられる）
+  // バナーの自動クローズ
   useEffect(() => {
     if (!state.banner) return;
     const timer = window.setTimeout(() => {
@@ -51,24 +71,106 @@ export function GamePage({
     return () => window.clearTimeout(timer);
   }, [state.banner, onDispatch]);
 
+  // 1マス移動が発生したら 300ms の「ポン！」ホップ演出＋ステップ効果音を発火
+  useEffect(() => {
+    const key = state.stepTransition?.stepKey ?? 0;
+    if (key > 0 && key !== lastAnimatedStepKey.current) {
+      lastAnimatedStepKey.current = key;
+      setIsHopping(true);
+      sound.playStep();
+      const t = window.setTimeout(() => {
+        setIsHopping(false);
+      }, STEP_HOP_MS);
+      return () => window.clearTimeout(t);
+    }
+  }, [state.stepTransition?.stepKey]);
+
+  // 一本道（phase === 'stepping'）のときはホップ着地ごとに 0.3秒テンポで自動で次の1マスへ進む
+  useEffect(() => {
+    if (state.phase !== 'stepping' || isHopping || diceAnimPhase !== 'idle') return;
+    const delay = state.stepTransition ? 55 : 220;
+    const t = window.setTimeout(() => {
+      onDispatch({ type: 'STEP_FORWARD', customPrompts });
+    }, delay);
+    return () => window.clearTimeout(t);
+  }, [state.phase, state.remainingSteps, state.stepTransition, isHopping, diceAnimPhase, customPrompts, onDispatch]);
+
+  // 最後のホップが着地してから少し間を置いて駅イベントモーダル＆到着効果音を鳴らす
+  useEffect(() => {
+    if (state.phase !== 'station_event' || !state.activeEvent) {
+      setEventModalReady(false);
+      return;
+    }
+    if (isHopping) {
+      setEventModalReady(false);
+      return;
+    }
+    const t = window.setTimeout(() => {
+      const ev = state.activeEvent;
+      if (ev?.kind === 'destination') {
+        sound.playFanfare();
+      } else if (ev?.kind === 'blue') {
+        sound.playBlue();
+      } else if (ev?.kind === 'red') {
+        sound.playRed();
+      } else if (ev) {
+        sound.playCard();
+      }
+      setEventModalReady(true);
+    }, EVENT_OPEN_DELAY_MS);
+    return () => window.clearTimeout(t);
+  }, [state.phase, state.activeEvent, isHopping]);
+
+  // 1. サイコロを0.8秒勢いよく回転・シャッフル →「ドン！」と大きく弾んで止まってから移動開始
   const handleRollDice = () => {
-    if (isRollingAnim || state.phase !== 'turn_start') return;
-    setIsRollingAnim(true);
-    sound.playDiceRoll();
+    if (diceAnimPhase !== 'idle' || state.phase !== 'turn_start') return;
+    clearScheduledTimers();
 
     const count = state.pendingDiceCount;
-    let ticks = 0;
-    const interval = window.setInterval(() => {
-      ticks += 1;
-      setPreviewDice(
-        Array.from({ length: count }, () => Math.floor(Math.random() * 6) + 1)
-      );
-      if (ticks >= 7) {
-        window.clearInterval(interval);
-        setIsRollingAnim(false);
-        onDispatch({ type: 'ROLL_DICE' });
+    const finalRolls = Array.from({ length: count }, () => Math.floor(Math.random() * 6) + 1);
+
+    setDiceAnimPhase('rolling');
+    setPreviewDice(Array.from({ length: count }, () => Math.floor(Math.random() * 6) + 1));
+    sound.playDiceTick();
+
+    let tickCount = 0;
+    const intervalId = window.setInterval(() => {
+      tickCount += 1;
+      setPreviewDice(Array.from({ length: count }, () => Math.floor(Math.random() * 6) + 1));
+      if (tickCount % 2 === 0) {
+        sound.playDiceTick();
       }
-    }, 65);
+    }, 62);
+    timersRef.current.push(intervalId);
+
+    const stopTimerId = window.setTimeout(() => {
+      window.clearInterval(intervalId);
+      setPreviewDice(finalRolls);
+      setDiceAnimPhase('impact');
+      sound.playDiceStop();
+
+      const startMoveTimerId = window.setTimeout(() => {
+        setDiceAnimPhase('idle');
+        onDispatch({ type: 'ROLL_DICE', forcedRolls: finalRolls });
+      }, DICE_IMPACT_MS);
+      timersRef.current.push(startMoveTimerId);
+    }, DICE_SPIN_MS);
+    timersRef.current.push(stopTimerId);
+  };
+
+  // ぴったりカードも「ドン！」と弾んでから1マスずつ移動開始
+  const handlePickExact = (value: number) => {
+    if (diceAnimPhase !== 'idle' || state.phase !== 'turn_start') return;
+    clearScheduledTimers();
+    setPreviewDice([value]);
+    setDiceAnimPhase('impact');
+    sound.playDiceStop();
+
+    const t = window.setTimeout(() => {
+      setDiceAnimPhase('idle');
+      onDispatch({ type: 'PICK_EXACT_ROLL', value });
+    }, 440);
+    timersRef.current.push(t);
   };
 
   const handleUseCard = (cardIndex: number) => {
@@ -76,25 +178,20 @@ export function GamePage({
     onDispatch({ type: 'USE_CARD', cardIndex });
   };
 
-  const handleSelectStation = (stationId: string) => {
-    sound.playStep();
-    const isGoal = stationId === state.destinationStationId;
-    const st = board.stations.find((s) => s.id === stationId);
-    if (isGoal) {
-      sound.playFanfare();
-    } else if (st?.type === 'blue' || st?.type === 'start') {
-      sound.playBlue();
-    } else if (st?.type === 'red') {
-      sound.playRed();
-    } else {
-      sound.playCard();
-    }
-    onDispatch({ type: 'MOVE_TO_STATION', stationId, customPrompts });
+  const handleChooseBranch = (stationId: string) => {
+    if (isHopping || state.phase !== 'choose_branch') return;
+    onDispatch({ type: 'CHOOSE_BRANCH', stationId, customPrompts });
   };
+
+  // カメラの追従ズームを発動するタイミング（サイコロ着地インパクト〜移動中〜分岐選択中〜着地ホップ中）
+  const cameraZoomActive =
+    diceAnimPhase === 'impact' ||
+    state.phase === 'stepping' ||
+    state.phase === 'choose_branch' ||
+    isHopping;
 
   return (
     <main className="page-container">
-      {/* 視覚的にはコンパクトなH1（スクリーンリーダー・SEO向け） */}
       <h1
         style={{
           position: 'absolute',
@@ -116,7 +213,7 @@ export function GamePage({
           aria-live="polite"
         >
           <div>
-            <div className="display-heading" style={{ fontSize: '1.1rem' }}>
+            <div className="page-heading" style={{ fontSize: '1.08rem' }}>
               {state.banner.title}
             </div>
             <div style={{ fontSize: '0.84rem', fontWeight: 700, marginTop: 2 }}>
@@ -193,8 +290,13 @@ export function GamePage({
           currentPlayerId={currentPlayer.id}
           destinationStationId={state.destinationStationId}
           distancesToGoal={distancesToGoal}
-          reachablePaths={state.reachablePaths}
-          onSelectStation={handleSelectStation}
+          phase={state.phase}
+          remainingSteps={state.remainingSteps}
+          branchOptions={state.branchOptions}
+          stepTransition={state.stepTransition}
+          isHopping={isHopping}
+          cameraZoomActive={cameraZoomActive}
+          onChooseBranch={handleChooseBranch}
           currentTurn={state.currentTurn}
           totalTurns={state.settings.totalTurns}
           isFever={fever}
@@ -204,21 +306,19 @@ export function GamePage({
           state={state}
           board={board}
           distancesToGoal={distancesToGoal}
-          isRollingAnim={isRollingAnim}
+          diceAnimPhase={diceAnimPhase}
           previewDice={previewDice}
+          isHopping={isHopping}
           onRollDice={handleRollDice}
           onUseCard={handleUseCard}
-          onPickExact={(value) => {
-            sound.playStep();
-            onDispatch({ type: 'PICK_EXACT_ROLL', value });
-          }}
+          onPickExact={handlePickExact}
           onCancelExact={() => onDispatch({ type: 'CANCEL_EXACT_PICK' })}
-          onSelectStation={handleSelectStation}
+          onChooseBranch={handleChooseBranch}
         />
       </div>
 
-      {/* 停車駅イベントモーダル */}
-      {state.phase === 'station_event' && state.activeEvent && (
+      {/* 停車駅イベントモーダル（最後のホップ着地後に表示） */}
+      {state.phase === 'station_event' && state.activeEvent && eventModalReady && (
         <StationEventModal
           event={state.activeEvent}
           currentPlayer={currentPlayer}

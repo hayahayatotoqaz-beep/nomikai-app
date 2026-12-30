@@ -1,6 +1,7 @@
-import { useMemo, useState } from 'react';
+import { LocateFixed, Maximize2 } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import type { BoardMap, StationNode } from '../../data/maps';
-import type { PlayerState } from '../../engine/types';
+import type { PlayerState, StepTransition, TurnPhase } from '../../engine/types';
 
 interface RailwayBoardProps {
   board: BoardMap;
@@ -8,12 +9,21 @@ interface RailwayBoardProps {
   currentPlayerId: string;
   destinationStationId: string;
   distancesToGoal: Record<string, number>;
-  reachablePaths: Record<string, string[]>;
-  onSelectStation: (stationId: string) => void;
+  phase: TurnPhase;
+  remainingSteps: number;
+  branchOptions: string[];
+  stepTransition: StepTransition | null;
+  isHopping: boolean;
+  cameraZoomActive: boolean;
+  onChooseBranch: (stationId: string) => void;
   currentTurn: number;
   totalTurns: number;
   isFever: boolean;
 }
+
+const HOP_DURATION_MS = 280;
+const ZOOM_W = 640;
+const ZOOM_H = 386;
 
 function getStationFill(station: StationNode, isGoal: boolean): string {
   if (isGoal) return 'var(--station-goal)';
@@ -35,18 +45,146 @@ export function RailwayBoard({
   currentPlayerId,
   destinationStationId,
   distancesToGoal,
-  reachablePaths,
-  onSelectStation,
+  phase,
+  remainingSteps,
+  branchOptions,
+  stepTransition,
+  isHopping,
+  cameraZoomActive,
+  onChooseBranch,
   currentTurn,
   totalTurns,
   isFever,
 }: RailwayBoardProps) {
-  const [hoveredStationId, setHoveredStationId] = useState<string | null>(null);
+  const [hoveredBranchId, setHoveredBranchId] = useState<string | null>(null);
+  const [autoFollow, setAutoFollow] = useState(true);
+
+  const svgRef = useRef<SVGSVGElement | null>(null);
 
   const stationById = useMemo(
     () => new Map(board.stations.map((s) => [s.id, s])),
     [board.stations]
   );
+
+  const currentPlayer = useMemo(
+    () => players.find((p) => p.id === currentPlayerId) ?? players[0],
+    [players, currentPlayerId]
+  );
+
+  const currentStation = stationById.get(currentPlayer.stationId);
+
+  // アクティブプレイヤーの現在アニメーション座標（1マスずつポンと跳ねる補間）
+  const [liveToken, setLiveToken] = useState<{ x: number; y: number; hop: number }>(() => ({
+    x: currentStation?.x ?? board.viewBox.width / 2,
+    y: currentStation?.y ?? board.viewBox.height / 2,
+    hop: 0,
+  }));
+
+  const liveTokenRef = useRef(liveToken);
+  liveTokenRef.current = liveToken;
+
+  // stepTransition が変化するたびに 280ms かけて放物線ホップ補間
+  useEffect(() => {
+    if (!stepTransition) {
+      if (currentStation) {
+        const next = { x: currentStation.x, y: currentStation.y, hop: 0 };
+        liveTokenRef.current = next;
+        setLiveToken(next);
+      }
+      return;
+    }
+
+    const fromSt = stationById.get(stepTransition.fromId);
+    const toSt = stationById.get(stepTransition.toId);
+    if (!fromSt || !toSt) return;
+
+    let rafId = 0;
+    const startTime = performance.now();
+
+    const animate = (now: number) => {
+      const elapsed = now - startTime;
+      const t = Math.min(1, elapsed / HOP_DURATION_MS);
+      const ease = t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2;
+      const x = fromSt.x + (toSt.x - fromSt.x) * ease;
+      const y = fromSt.y + (toSt.y - fromSt.y) * ease;
+      const hop = Math.sin(t * Math.PI) * 28;
+      const next = { x, y, hop };
+      liveTokenRef.current = next;
+      setLiveToken(next);
+
+      if (t < 1) {
+        rafId = requestAnimationFrame(animate);
+      } else {
+        const landed = { x: toSt.x, y: toSt.y, hop: 0 };
+        liveTokenRef.current = landed;
+        setLiveToken(landed);
+      }
+    };
+
+    rafId = requestAnimationFrame(animate);
+    return () => cancelAnimationFrame(rafId);
+  }, [stepTransition?.stepKey, stepTransition?.fromId, stepTransition?.toId, stationById]);
+
+  // ターン交代やぶっとびワープなど stepTransition 無しで位置が変わった場合に追随
+  useEffect(() => {
+    if (!isHopping && currentStation) {
+      const next = { x: currentStation.x, y: currentStation.y, hop: 0 };
+      liveTokenRef.current = next;
+      setLiveToken(next);
+    }
+  }, [currentPlayer.id, currentPlayer.stationId, isHopping, currentStation]);
+
+  // カメラの滑らかな追従（60fps rAF で SVG viewBox を直接補間）
+  const cameraRef = useRef({
+    x: 0,
+    y: 0,
+    w: board.viewBox.width,
+    h: board.viewBox.height,
+  });
+
+  const shouldZoomFollow = autoFollow && cameraZoomActive;
+  const shouldZoomRef = useRef(shouldZoomFollow);
+  shouldZoomRef.current = shouldZoomFollow;
+
+  useEffect(() => {
+    let rafId = 0;
+    const fullW = board.viewBox.width;
+    const fullH = board.viewBox.height;
+
+    const tick = () => {
+      const cam = cameraRef.current;
+      let targetX = 0;
+      let targetY = 0;
+      let targetW = fullW;
+      let targetH = fullH;
+
+      if (shouldZoomRef.current) {
+        const focus = liveTokenRef.current;
+        targetW = ZOOM_W;
+        targetH = ZOOM_H;
+        targetX = Math.max(0, Math.min(fullW - targetW, focus.x - targetW / 2));
+        targetY = Math.max(0, Math.min(fullH - targetH, focus.y - targetH / 2 - 12));
+      }
+
+      const lerp = 0.14;
+      cam.x += (targetX - cam.x) * lerp;
+      cam.y += (targetY - cam.y) * lerp;
+      cam.w += (targetW - cam.w) * lerp;
+      cam.h += (targetH - cam.h) * lerp;
+
+      if (svgRef.current) {
+        svgRef.current.setAttribute(
+          'viewBox',
+          `${cam.x.toFixed(1)} ${cam.y.toFixed(1)} ${cam.w.toFixed(1)} ${cam.h.toFixed(1)}`
+        );
+      }
+
+      rafId = requestAnimationFrame(tick);
+    };
+
+    rafId = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(rafId);
+  }, [board.viewBox.width, board.viewBox.height]);
 
   // 無向エッジを重複排除して線路を描画
   const railEdges = useMemo(() => {
@@ -66,19 +204,31 @@ export function RailwayBoard({
     return edges;
   }, [board.stations, stationById]);
 
-  // 駅ごとの滞在プレイヤーをグループ化（重ならないようにオフセット配置）
-  const playersByStation = useMemo(() => {
+  // 静止中プレイヤーを駅ごとにグループ化（アクティブプレイヤーは liveToken で別描画）
+  const restingPlayersByStation = useMemo(() => {
     const map: Record<string, PlayerState[]> = {};
     for (const p of players) {
+      if (p.id === currentPlayerId) continue;
       if (!map[p.stationId]) map[p.stationId] = [];
       map[p.stationId].push(p);
     }
     return map;
-  }, [players]);
+  }, [players, currentPlayerId]);
 
-  const highlightedPath = hoveredStationId ? reachablePaths[hoveredStationId] : undefined;
+  const showBranches = phase === 'choose_branch' && !isHopping && branchOptions.length > 0;
+  const minBranchDist = useMemo(() => {
+    if (!showBranches) return 999;
+    return Math.min(...branchOptions.map((id) => distancesToGoal[id] ?? 999));
+  }, [showBranches, branchOptions, distancesToGoal]);
+
+  // 吹き出しに表示する残りマス数（空中ホップ中は着地前の数値を表示し、着地と同時にカウントダウン！）
+  const bubbleSteps = isHopping
+    ? remainingSteps + 1
+    : phase === 'stepping' || phase === 'choose_branch'
+      ? remainingSteps
+      : 0;
+
   const destStation = stationById.get(destinationStationId);
-  const reachableIds = Object.keys(reachablePaths);
 
   return (
     <div className="board-wrapper">
@@ -89,7 +239,17 @@ export function RailwayBoard({
             ★ 目的地：{destStation?.name ?? ''}（{destStation?.localDrink ?? ''}）
           </span>
         </div>
-        <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+        <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+          <button
+            id="btn-toggle-camera"
+            type="button"
+            className="icon-btn"
+            onClick={() => setAutoFollow((v) => !v)}
+            title="コマ移動時のカメラ追従ズームを切り替え"
+          >
+            {autoFollow ? <LocateFixed size={14} /> : <Maximize2 size={14} />}
+            <span>{autoFollow ? '追従カメラON' : '全体固定'}</span>
+          </button>
           <span>
             {currentTurn} / {totalTurns} ターン
           </span>
@@ -98,6 +258,7 @@ export function RailwayBoard({
       </div>
 
       <svg
+        ref={svgRef}
         className="board-svg"
         viewBox={`0 0 ${board.viewBox.width} ${board.viewBox.height}`}
         role="img"
@@ -113,7 +274,6 @@ export function RailwayBoard({
               height={board.viewBox.height}
               fill="var(--color-board-water)"
             />
-            {/* スタイライズされた日本列島シルエット */}
             <path
               d="M780,35 Q875,20 910,95 Q890,155 815,170 Q760,150 755,95 Z"
               fill="var(--color-board-land)"
@@ -190,53 +350,61 @@ export function RailwayBoard({
           ))}
         </g>
 
-        {/* ホバー中の予想ルートをハイライト */}
-        {highlightedPath && highlightedPath.length > 1 && (
-          <polyline
-            points={highlightedPath
-              .map((id) => {
-                const st = stationById.get(id);
-                return st ? `${st.x},${st.y}` : '';
-              })
-              .join(' ')}
-            fill="none"
-            stroke="var(--rail-highlight)"
-            strokeWidth="10"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            opacity="0.88"
-          />
+        {/* 分岐点：進める方向の線路を明るく発光ハイライト */}
+        {showBranches && currentStation && (
+          <g>
+            {branchOptions.map((optionId) => {
+              const target = stationById.get(optionId);
+              if (!target) return null;
+              const isHovered = hoveredBranchId === optionId;
+              const isShortest = (distancesToGoal[optionId] ?? 999) === minBranchDist;
+              return (
+                <line
+                  key={`branch-line-${optionId}`}
+                  x1={currentStation.x}
+                  y1={currentStation.y}
+                  x2={target.x}
+                  y2={target.y}
+                  stroke={isHovered ? '#ff4d00' : isShortest ? '#ffd43b' : '#ff922b'}
+                  strokeWidth={isHovered ? '13' : '10'}
+                  strokeLinecap="round"
+                  opacity="0.9"
+                />
+              );
+            })}
+          </g>
         )}
 
         {/* 駅ノード */}
         <g>
           {board.stations.map((station) => {
             const isGoal = station.id === destinationStationId;
-            const isReachable = reachableIds.includes(station.id);
+            const isBranchOption = showBranches && branchOptions.includes(station.id);
             const dist = distancesToGoal[station.id];
+            const isShortestBranch = isBranchOption && dist === minBranchDist;
 
             return (
               <g
                 key={station.id}
                 id={`station-${station.id}`}
-                className={isReachable ? 'station-clickable' : undefined}
+                className={isBranchOption ? 'station-clickable' : undefined}
                 onClick={() => {
-                  if (isReachable) onSelectStation(station.id);
+                  if (isBranchOption) onChooseBranch(station.id);
                 }}
                 onMouseEnter={() => {
-                  if (isReachable) setHoveredStationId(station.id);
+                  if (isBranchOption) setHoveredBranchId(station.id);
                 }}
-                onMouseLeave={() => setHoveredStationId(null)}
+                onMouseLeave={() => setHoveredBranchId(null)}
               >
-                {/* 到達可能マスのパルス強調リング */}
-                {isReachable && (
+                {/* 分岐候補マスのパルス発光リング */}
+                {isBranchOption && (
                   <circle
                     cx={station.x}
                     cy={station.y}
-                    r={isGoal ? 30 : 25}
+                    r={isGoal ? 31 : 26}
                     fill="none"
-                    stroke={isGoal ? '#ff4d00' : '#ff922b'}
-                    strokeWidth="5"
+                    stroke={isShortestBranch ? '#ffd43b' : '#ff6b35'}
+                    strokeWidth="6"
                     className="station-pulse-ring"
                   />
                 )}
@@ -257,10 +425,10 @@ export function RailwayBoard({
                 <circle
                   cx={station.x}
                   cy={station.y}
-                  r={isGoal ? 17 : isReachable ? 17 : 14}
+                  r={isGoal ? 17 : isBranchOption ? 18 : 14}
                   fill={getStationFill(station, isGoal)}
-                  stroke="var(--color-border)"
-                  strokeWidth="3"
+                  stroke={isBranchOption ? '#ffffff' : 'var(--color-border)'}
+                  strokeWidth={isBranchOption ? '4' : '3'}
                 />
 
                 {/* 駅記号 */}
@@ -284,7 +452,7 @@ export function RailwayBoard({
                           : '札'}
                 </text>
 
-                {/* 駅名ラベル（縁取り付きで視認性抜群） */}
+                {/* 駅名ラベル */}
                 <text
                   x={station.x}
                   y={station.y + 32}
@@ -300,32 +468,34 @@ export function RailwayBoard({
                   {station.name}
                 </text>
 
-                {/* 到達可能な駅には目的地までの距離チップを表示 */}
-                {isReachable && (
+                {/* 分岐候補の距離＆最短ヒントチップ */}
+                {isBranchOption && (
                   <g style={{ pointerEvents: 'none' }}>
                     <rect
-                      x={station.x - 28}
-                      y={station.y - 38}
-                      width="56"
-                      height="19"
-                      rx="9.5"
-                      fill={isGoal ? '#e63946' : '#1f1b18'}
+                      x={station.x - 35}
+                      y={station.y - 42}
+                      width="70"
+                      height="20"
+                      rx="10"
+                      fill={isGoal ? '#e63946' : isShortestBranch ? '#ffd43b' : '#1f1b18'}
+                      stroke="#1f1b18"
+                      strokeWidth="1.8"
                     />
                     <text
                       x={station.x}
-                      y={station.y - 25}
+                      y={station.y - 28}
                       textAnchor="middle"
                       fontSize="10.5"
                       fontWeight="900"
-                      fill="#ffffff"
+                      fill={isShortestBranch && !isGoal ? '#1f1b18' : '#ffffff'}
                     >
-                      {isGoal ? '★到着！' : `あと${dist}マス`}
+                      {isGoal ? '★到着！' : isShortestBranch ? `★あと${dist}` : `あと${dist}`}
                     </text>
                   </g>
                 )}
 
-                {/* 目的地フラッグ（選択中でないときも常時わかりやすく表示） */}
-                {isGoal && !isReachable && (
+                {/* 目的地フラッグ */}
+                {isGoal && !isBranchOption && (
                   <g className="goal-float" style={{ pointerEvents: 'none' }}>
                     <rect
                       x={station.x - 32}
@@ -354,56 +524,142 @@ export function RailwayBoard({
           })}
         </g>
 
-        {/* プレイヤー電車コマ */}
+        {/* 分岐点：進める方向への大きなタップ可能矢印 */}
+        {showBranches && currentStation && (
+          <g>
+            {branchOptions.map((optionId) => {
+              const target = stationById.get(optionId);
+              if (!target) return null;
+              const dx = target.x - currentStation.x;
+              const dy = target.y - currentStation.y;
+              const distPx = Math.hypot(dx, dy) || 1;
+              const offsetPx = Math.min(54, distPx * 0.48);
+              const ax = currentStation.x + (dx / distPx) * offsetPx;
+              const ay = currentStation.y + (dy / distPx) * offsetPx;
+              const angle = (Math.atan2(dy, dx) * 180) / Math.PI;
+              const isShortest = (distancesToGoal[optionId] ?? 999) === minBranchDist;
+
+              return (
+                <g
+                  key={`branch-arrow-${optionId}`}
+                  id={`branch-arrow-${optionId}`}
+                  className="branch-arrow-group"
+                  transform={`translate(${ax}, ${ay})`}
+                  onClick={() => onChooseBranch(optionId)}
+                  onMouseEnter={() => setHoveredBranchId(optionId)}
+                  onMouseLeave={() => setHoveredBranchId(null)}
+                >
+                  <g className="branch-arrow-pulse">
+                    <g transform={`rotate(${angle})`}>
+                      {/* タップしやすい大きめ矢印シェイプ */}
+                      <polygon
+                        points="-13,-12 16,0 -13,12 -6,0"
+                        fill={isShortest ? '#ffd43b' : '#ff6b35'}
+                        stroke="#1f1b18"
+                        strokeWidth="3"
+                        strokeLinejoin="round"
+                      />
+                    </g>
+                  </g>
+                </g>
+              );
+            })}
+          </g>
+        )}
+
+        {/* 待機中の他プレイヤー電車コマ */}
         <g style={{ pointerEvents: 'none' }}>
-          {Object.entries(playersByStation).map(([stationId, group]) => {
+          {Object.entries(restingPlayersByStation).map(([stationId, group]) => {
             const st = stationById.get(stationId);
             if (!st) return null;
             return group.map((player, idx) => {
-              const angle = (idx / Math.max(group.length, 1)) * Math.PI * 2 - Math.PI / 2;
-              const radius = group.length === 1 ? 0 : 18;
+              const angle = ((idx + 1) / (group.length + 1)) * Math.PI * 2;
+              const radius = 17;
               const px = st.x + Math.cos(angle) * radius;
-              const py = st.y + Math.sin(angle) * radius - (group.length === 1 ? 4 : 0);
-              const isCurrent = player.id === currentPlayerId;
+              const py = st.y + Math.sin(angle) * radius;
 
               return (
                 <g key={player.id}>
-                  {isCurrent && (
-                    <circle
-                      cx={px}
-                      cy={py}
-                      r="22"
-                      fill="none"
-                      stroke="#ffd43b"
-                      strokeWidth="4"
-                    />
-                  )}
+                  <circle cx={px} cy={py} r="14.5" fill="#ffffff" />
                   <circle
                     cx={px}
                     cy={py}
-                    r={isCurrent ? 18.5 : 15.5}
-                    fill="#ffffff"
-                  />
-                  <circle
-                    cx={px}
-                    cy={py}
-                    r={isCurrent ? 16 : 13}
+                    r="12.5"
                     fill={player.colorHex}
                     stroke="#1f1b18"
-                    strokeWidth="2.5"
+                    strokeWidth="2.2"
                   />
-                  <text
-                    x={px}
-                    y={py + 5}
-                    textAnchor="middle"
-                    fontSize={isCurrent ? '15' : '12'}
-                  >
+                  <text x={px} y={py + 4.5} textAnchor="middle" fontSize="11.5">
                     {player.emoji}
                   </text>
                 </g>
               );
             });
           })}
+        </g>
+
+        {/* アクティブプレイヤーの電車コマ（1マスずつ「ポン、ポン」跳ねながら移動！） */}
+        <g style={{ pointerEvents: 'none' }}>
+          {/* 地面の影（跳ねると小さくなる） */}
+          <ellipse
+            cx={liveToken.x}
+            cy={liveToken.y + 11}
+            rx={Math.max(8, 16 - liveToken.hop * 0.25)}
+            ry={Math.max(3, 6 - liveToken.hop * 0.1)}
+            fill="rgba(0, 0, 0, 0.25)"
+          />
+
+          {/* アクティブコマ本体 */}
+          <g transform={`translate(${liveToken.x}, ${liveToken.y - 4 - liveToken.hop})`}>
+            <circle cx="0" cy="0" r="22" fill="none" stroke="#ffd43b" strokeWidth="4" />
+            <circle cx="0" cy="0" r="18.5" fill="#ffffff" />
+            <circle
+              cx="0"
+              cy="0"
+              r="16"
+              fill={currentPlayer.colorHex}
+              stroke="#1f1b18"
+              strokeWidth="2.5"
+            />
+            <text x="0" y="5.5" textAnchor="middle" fontSize="15.5">
+              {currentPlayer.emoji}
+            </text>
+
+            {/* 頭上の「あと〇マス」吹き出し */}
+            {bubbleSteps > 0 && (
+              <g className="step-bubble-pop" transform="translate(0, -42)">
+                <rect
+                  x="-42"
+                  y="-16"
+                  width="84"
+                  height="26"
+                  rx="13"
+                  fill="#ffffff"
+                  stroke="#1f1b18"
+                  strokeWidth="2.8"
+                />
+                <polygon
+                  points="-6,10 6,10 0,18"
+                  fill="#ffffff"
+                  stroke="#1f1b18"
+                  strokeWidth="2.4"
+                  strokeLinejoin="round"
+                />
+                {/* 吹き出しのつなぎ目の線を消す白パッチ */}
+                <rect x="-7" y="7" width="14" height="5" fill="#ffffff" />
+                <text
+                  x="0"
+                  y="1.5"
+                  textAnchor="middle"
+                  fontSize="12.5"
+                  fontWeight="900"
+                  fill="#e63946"
+                >
+                  あと {bubbleSteps} マス
+                </text>
+              </g>
+            )}
+          </g>
         </g>
       </svg>
 

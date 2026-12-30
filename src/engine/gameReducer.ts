@@ -1,6 +1,6 @@
 import { APP_CONFIG, SCORE_BALANCE } from '../config/gameBalance';
 import { CARD_DEFINITIONS, drawWeightedCard } from '../data/cards';
-import { getMapById } from '../data/maps';
+import { getMapById, type BoardMap } from '../data/maps';
 import {
   BLUE_STATION_EVENTS,
   DEFAULT_PROMPTS,
@@ -10,7 +10,7 @@ import {
 import { rankPlayers } from './awards';
 import {
   buildStationMap,
-  computeReachablePaths,
+  getNextStepOptions,
   pickButtobiStation,
   pickNextDestination,
 } from './movement';
@@ -93,7 +93,6 @@ export function createInitialGameState(
     drinkMode: input.drinkMode,
     stationId: startId,
     points: SCORE_BALANCE.initialPoints,
-    // 最初から遊びやすくするため、全員に「急行カード」を1枚配布！
     cards: ['express'],
     hasBarrier: false,
     hasDelegate: false,
@@ -123,8 +122,10 @@ export function createInitialGameState(
     cardUsedThisTurn: false,
     awaitingExactPick: false,
     lastDiceRolls: [],
-    reachablePaths: {},
-    lastMovePath: [],
+    remainingSteps: 0,
+    prevStationId: null,
+    branchOptions: [],
+    stepTransition: null,
     activeEvent: null,
     banner: {
       id: 'start-banner',
@@ -153,7 +154,10 @@ function advanceTurn(state: GameState): GameState {
       ...state,
       phase: 'finished',
       activeEvent: null,
-      reachablePaths: {},
+      remainingSteps: 0,
+      prevStationId: null,
+      branchOptions: [],
+      stepTransition: null,
       lastDiceRolls: [],
       pendingDiceCount: 1,
       doublePointsThisTurn: false,
@@ -177,7 +181,10 @@ function advanceTurn(state: GameState): GameState {
     currentPlayerIndex: nextPlayerIndex,
     phase: 'turn_start',
     activeEvent: null,
-    reachablePaths: {},
+    remainingSteps: 0,
+    prevStationId: null,
+    branchOptions: [],
+    stepTransition: null,
     lastDiceRolls: [],
     pendingDiceCount: 1,
     doublePointsThisTurn: false,
@@ -195,6 +202,276 @@ function advanceTurn(state: GameState): GameState {
     logs: enteringFever
       ? [makeLog(nextTurn, '🔥 終盤フィーバー突入！全獲得ポイントが2倍！'), ...state.logs].slice(0, 40)
       : state.logs,
+  };
+}
+
+/**
+ * 1マス移動を実行し、残りマスが0なら駅イベント発動、残りがあるなら分岐チェックを行う
+ */
+function executeSingleStep(
+  state: GameState,
+  board: BoardMap,
+  targetStationId: string,
+  customPrompts: PromptItem[] | undefined,
+  rng: () => number
+): GameState {
+  const stationById = buildStationMap(board);
+  const currentPlayer = state.players[state.currentPlayerIndex];
+  const fromStationId = currentPlayer.stationId;
+  const station = stationById.get(targetStationId);
+  if (!station) return state;
+
+  const nextRemaining = Math.max(0, state.remainingSteps - 1);
+  const nextStepKey = (state.stepTransition?.stepKey ?? 0) + 1;
+
+  let updatedPlayers = state.players.map((p, idx) =>
+    idx === state.currentPlayerIndex
+      ? {
+          ...p,
+          stationId: targetStationId,
+          stats: { ...p.stats, totalSteps: p.stats.totalSteps + 1 },
+        }
+      : p
+  );
+
+  const transition = {
+    fromId: fromStationId,
+    toId: targetStationId,
+    stepKey: nextStepKey,
+  };
+
+  // まだ移動マスが残っている場合：分岐点なら一時停止、一本道なら stepping 継続
+  if (nextRemaining > 0) {
+    const nextOptions = getNextStepOptions(board, targetStationId, fromStationId);
+    const isBranch = nextOptions.length > 1;
+    return {
+      ...state,
+      players: updatedPlayers,
+      remainingSteps: nextRemaining,
+      prevStationId: fromStationId,
+      stepTransition: transition,
+      phase: isBranch ? 'choose_branch' : 'stepping',
+      branchOptions: isBranch ? nextOptions : [],
+    };
+  }
+
+  // 残り0マス → 着地イベントを解決！
+  const mult = getPointMultiplier(state);
+  const fever = isFeverTurn(state.currentTurn, state.settings.totalTurns);
+
+  // 1. 目的地到着チェック（最優先！）
+  if (targetStationId === state.destinationStationId) {
+    const bonus = SCORE_BALANCE.destinationBonus * mult;
+    const nextDestId = pickNextDestination(board, [targetStationId], rng);
+    const nextDest = stationById.get(nextDestId);
+
+    updatedPlayers = updatedPlayers.map((p, idx) =>
+      idx === state.currentPlayerIndex
+        ? {
+            ...p,
+            points: p.points + bonus,
+            stats: {
+              ...p.stats,
+              destinationsReached: p.stats.destinationsReached + 1,
+            },
+          }
+        : p
+    );
+
+    return {
+      ...state,
+      players: updatedPlayers,
+      destinationStationId: nextDestId,
+      remainingSteps: 0,
+      prevStationId: fromStationId,
+      branchOptions: [],
+      stepTransition: transition,
+      phase: 'station_event',
+      activeEvent: {
+        kind: 'destination',
+        stationId: station.id,
+        stationName: station.name,
+        localDrink: station.localDrink,
+        bonusPoints: bonus,
+        nextDestinationId: nextDestId,
+        nextDestinationName: nextDest?.name ?? '',
+        isFever: fever,
+        wasDoubled: state.doublePointsThisTurn,
+      },
+      logs: [
+        makeLog(
+          state.currentTurn,
+          `🎉 ${currentPlayer.name}が目的地「${station.name}」に一番乗り！+${bonus}pt！次の目的地は「${nextDest?.name ?? ''}」`
+        ),
+        ...state.logs,
+      ].slice(0, 40),
+    };
+  }
+
+  // 2. 青マス / スタートマス（プラス駅）
+  if (station.type === 'blue' || station.type === 'start') {
+    const bonus = SCORE_BALANCE.blueStationBonus * mult;
+    const actionText = BLUE_STATION_EVENTS[Math.floor(rng() * BLUE_STATION_EVENTS.length)];
+
+    updatedPlayers = updatedPlayers.map((p, idx) =>
+      idx === state.currentPlayerIndex
+        ? {
+            ...p,
+            points: p.points + bonus,
+            stats: { ...p.stats, blueLandings: p.stats.blueLandings + 1 },
+          }
+        : p
+    );
+
+    return {
+      ...state,
+      players: updatedPlayers,
+      remainingSteps: 0,
+      prevStationId: fromStationId,
+      branchOptions: [],
+      stepTransition: transition,
+      phase: 'station_event',
+      activeEvent: {
+        kind: 'blue',
+        stationId: station.id,
+        stationName: station.name,
+        localDrink: station.localDrink,
+        bonusPoints: bonus,
+        actionText,
+        isFever: fever,
+        wasDoubled: state.doublePointsThisTurn,
+      },
+      logs: [
+        makeLog(
+          state.currentTurn,
+          `💙 ${currentPlayer.name}が青マス「${station.name}」で +${bonus}pt 獲得！`
+        ),
+        ...state.logs,
+      ].slice(0, 40),
+    };
+  }
+
+  // 3. 赤マス（飲み＆お題駅）
+  if (station.type === 'red') {
+    const prompt = pickPrompt(state, customPrompts, undefined, rng);
+    const clearPoints = SCORE_BALANCE.redChallengeClearBonus * mult;
+    const mover = updatedPlayers[state.currentPlayerIndex];
+    const shieldedByBarrier = mover.hasBarrier;
+
+    updatedPlayers = updatedPlayers.map((p, idx) =>
+      idx === state.currentPlayerIndex
+        ? {
+            ...p,
+            hasBarrier: false,
+            stats: { ...p.stats, redLandings: p.stats.redLandings + 1 },
+          }
+        : p
+    );
+
+    return {
+      ...state,
+      players: updatedPlayers,
+      remainingSteps: 0,
+      prevStationId: fromStationId,
+      branchOptions: [],
+      stepTransition: transition,
+      phase: 'station_event',
+      usedPromptIds: [...state.usedPromptIds, prompt.id].slice(-30),
+      activeEvent: {
+        kind: 'red',
+        stationId: station.id,
+        stationName: station.name,
+        localDrink: station.localDrink,
+        prompt,
+        targetPlayerId: mover.id,
+        clearPoints,
+        passPenalty: SCORE_BALANCE.redChallengePassPenalty,
+        shieldedByBarrier,
+        canDelegate: !shieldedByBarrier && mover.hasDelegate && state.players.length > 1,
+      },
+      logs: [
+        makeLog(
+          state.currentTurn,
+          `❤️ ${currentPlayer.name}が赤マス「${station.name}」（${station.localDrink}）に停車！`
+        ),
+        ...state.logs,
+      ].slice(0, 40),
+    };
+  }
+
+  // 4. 黄マス（カード駅 or 全員ミニイベント）
+  const ranked = rankPlayers(updatedPlayers);
+  const myRankIdx = Math.max(
+    0,
+    ranked.findIndex((r) => r.player.id === currentPlayer.id)
+  );
+
+  updatedPlayers = updatedPlayers.map((p, idx) =>
+    idx === state.currentPlayerIndex
+      ? {
+          ...p,
+          stats: { ...p.stats, yellowLandings: p.stats.yellowLandings + 1 },
+        }
+      : p
+  );
+
+  const triggerEveryoneEvent =
+    state.settings.enabledGenres.includes('everyone') && rng() < 0.22;
+
+  if (triggerEveryoneEvent) {
+    const prompt = pickPrompt(state, customPrompts, 'everyone', rng);
+    const bonus = SCORE_BALANCE.yellowMiniEventBonus * mult;
+    return {
+      ...state,
+      players: updatedPlayers,
+      remainingSteps: 0,
+      prevStationId: fromStationId,
+      branchOptions: [],
+      stepTransition: transition,
+      phase: 'station_event',
+      usedPromptIds: [...state.usedPromptIds, prompt.id].slice(-30),
+      activeEvent: {
+        kind: 'yellow_event',
+        stationId: station.id,
+        stationName: station.name,
+        prompt,
+        bonusPoints: bonus,
+      },
+      logs: [
+        makeLog(
+          state.currentTurn,
+          `💛 ${currentPlayer.name}が黄マス「${station.name}」で全員イベントを発動！`
+        ),
+        ...state.logs,
+      ].slice(0, 40),
+    };
+  }
+
+  const drawnCard = drawWeightedCard(myRankIdx, updatedPlayers.length, rng);
+  const handFull = updatedPlayers[state.currentPlayerIndex].cards.length >= APP_CONFIG.maxHandSize;
+
+  return {
+    ...state,
+    players: updatedPlayers,
+    remainingSteps: 0,
+    prevStationId: fromStationId,
+    branchOptions: [],
+    stepTransition: transition,
+    phase: 'station_event',
+    activeEvent: {
+      kind: 'yellow_card',
+      stationId: station.id,
+      stationName: station.name,
+      drawnCardId: drawnCard.id,
+      handFull,
+    },
+    logs: [
+      makeLog(
+        state.currentTurn,
+        `🃏 ${currentPlayer.name}が黄マス「${station.name}」で「${drawnCard.name}」を引いた！`
+      ),
+      ...state.logs,
+    ].slice(0, 40),
   };
 }
 
@@ -223,7 +500,6 @@ export function gameReducer(
       if (!cardId) return state;
       const cardDef = CARD_DEFINITIONS[cardId];
 
-      // ぴったりカードは数字を選ぶまで消費しない
       if (cardId === 'exact') {
         return { ...state, awaitingExactPick: true };
       }
@@ -244,7 +520,7 @@ export function gameReducer(
       let nextDouble = state.doublePointsThisTurn;
       let bannerTitle = `${cardDef.emoji} ${cardDef.name}発動！`;
       let bannerSub = cardDef.description;
-      let bannerTone: 'card' | 'comeback' = cardDef.category === 'comeback' ? 'comeback' : 'card';
+      const bannerTone: 'card' | 'comeback' = cardDef.category === 'comeback' ? 'comeback' : 'card';
       let logText = `${currentPlayer.name}が「${cardDef.name}」を使用！`;
 
       if (cardId === 'express') {
@@ -316,7 +592,6 @@ export function gameReducer(
           bannerSub = `${currentPlayer.name}（${myPt}pt）と ${victim.name}（${victimPt}pt）のポイントが丸ごと入れ替わった！`;
           logText = `⚡ ${currentPlayer.name}が下剋上カードで${victim.name}とポイントを交換！`;
         } else {
-          // すでに単独1位だった場合はボーナス200ptに変換
           nextPlayers = nextPlayers.map((p, idx) =>
             idx === state.currentPlayerIndex ? { ...p, points: p.points + 200 } : p
           );
@@ -358,16 +633,20 @@ export function gameReducer(
           : p
       );
 
-      const reachablePaths = computeReachablePaths(board, currentPlayer.stationId, clamped);
+      const initialOptions = getNextStepOptions(board, currentPlayer.stationId, null);
+      const isBranch = initialOptions.length > 1;
 
       return {
         ...state,
         players: nextPlayers,
         cardUsedThisTurn: true,
         awaitingExactPick: false,
-        phase: 'choose_destination',
+        phase: isBranch ? 'choose_branch' : 'stepping',
         lastDiceRolls: [clamped],
-        reachablePaths,
+        remainingSteps: clamped,
+        prevStationId: null,
+        branchOptions: isBranch ? initialOptions : [],
+        stepTransition: null,
         banner: null,
         logs: [
           makeLog(state.currentTurn, `${currentPlayer.name}がぴったりカードで「${clamped}」を指定！`),
@@ -383,246 +662,40 @@ export function gameReducer(
           ? action.forcedRolls
           : Array.from({ length: state.pendingDiceCount }, () => Math.floor(rng() * 6) + 1);
       const totalSteps = rolls.reduce((a, b) => a + b, 0);
-      const reachablePaths = computeReachablePaths(board, currentPlayer.stationId, totalSteps);
+      const initialOptions = getNextStepOptions(board, currentPlayer.stationId, null);
+      const isBranch = initialOptions.length > 1;
 
       return {
         ...state,
-        phase: 'choose_destination',
+        phase: isBranch ? 'choose_branch' : 'stepping',
         awaitingExactPick: false,
         lastDiceRolls: rolls,
-        reachablePaths,
+        remainingSteps: totalSteps,
+        prevStationId: null,
+        branchOptions: isBranch ? initialOptions : [],
+        stepTransition: null,
         banner: null,
       };
     }
 
-    case 'MOVE_TO_STATION': {
-      if (state.phase !== 'choose_destination') return state;
-      const path = state.reachablePaths[action.stationId];
-      if (!path) return state;
-
-      const station = stationById.get(action.stationId);
-      if (!station) return state;
-
-      const stepsMoved = Math.max(0, path.length - 1);
-      const mult = getPointMultiplier(state);
-      const fever = isFeverTurn(state.currentTurn, state.settings.totalTurns);
-
-      // 移動反映
-      let updatedPlayers = state.players.map((p, idx) =>
-        idx === state.currentPlayerIndex
-          ? {
-              ...p,
-              stationId: action.stationId,
-              stats: { ...p.stats, totalSteps: p.stats.totalSteps + stepsMoved },
-            }
-          : p
-      );
-
-      // 1. 目的地到着チェック（最優先！）
-      if (action.stationId === state.destinationStationId) {
-        const bonus = SCORE_BALANCE.destinationBonus * mult;
-        const nextDestId = pickNextDestination(board, [action.stationId], rng);
-        const nextDest = stationById.get(nextDestId);
-
-        updatedPlayers = updatedPlayers.map((p, idx) =>
-          idx === state.currentPlayerIndex
-            ? {
-                ...p,
-                points: p.points + bonus,
-                stats: {
-                  ...p.stats,
-                  destinationsReached: p.stats.destinationsReached + 1,
-                },
-              }
-            : p
-        );
-
+    case 'STEP_FORWARD': {
+      if (state.phase !== 'stepping' || state.remainingSteps <= 0) return state;
+      const options = getNextStepOptions(board, currentPlayer.stationId, state.prevStationId);
+      if (options.length === 0) return state;
+      if (options.length > 1) {
         return {
           ...state,
-          players: updatedPlayers,
-          destinationStationId: nextDestId,
-          phase: 'station_event',
-          lastMovePath: path,
-          reachablePaths: {},
-          activeEvent: {
-            kind: 'destination',
-            stationId: station.id,
-            stationName: station.name,
-            localDrink: station.localDrink,
-            bonusPoints: bonus,
-            nextDestinationId: nextDestId,
-            nextDestinationName: nextDest?.name ?? '',
-            isFever: fever,
-            wasDoubled: state.doublePointsThisTurn,
-          },
-          logs: [
-            makeLog(
-              state.currentTurn,
-              `🎉 ${currentPlayer.name}が目的地「${station.name}」に一番乗り！+${bonus}pt！次の目的地は「${nextDest?.name ?? ''}」`
-            ),
-            ...state.logs,
-          ].slice(0, 40),
+          phase: 'choose_branch',
+          branchOptions: options,
         };
       }
+      return executeSingleStep(state, board, options[0], action.customPrompts, rng);
+    }
 
-      // 2. 青マス / スタートマス（プラス駅）
-      if (station.type === 'blue' || station.type === 'start') {
-        const bonus = SCORE_BALANCE.blueStationBonus * mult;
-        const actionText =
-          BLUE_STATION_EVENTS[Math.floor(rng() * BLUE_STATION_EVENTS.length)];
-
-        updatedPlayers = updatedPlayers.map((p, idx) =>
-          idx === state.currentPlayerIndex
-            ? {
-                ...p,
-                points: p.points + bonus,
-                stats: { ...p.stats, blueLandings: p.stats.blueLandings + 1 },
-              }
-            : p
-        );
-
-        return {
-          ...state,
-          players: updatedPlayers,
-          phase: 'station_event',
-          lastMovePath: path,
-          reachablePaths: {},
-          activeEvent: {
-            kind: 'blue',
-            stationId: station.id,
-            stationName: station.name,
-            localDrink: station.localDrink,
-            bonusPoints: bonus,
-            actionText,
-            isFever: fever,
-            wasDoubled: state.doublePointsThisTurn,
-          },
-          logs: [
-            makeLog(
-              state.currentTurn,
-              `💙 ${currentPlayer.name}が青マス「${station.name}」で +${bonus}pt 獲得！`
-            ),
-            ...state.logs,
-          ].slice(0, 40),
-        };
-      }
-
-      // 3. 赤マス（飲み＆お題駅）
-      if (station.type === 'red') {
-        const prompt = pickPrompt(state, action.customPrompts, undefined, rng);
-        const clearPoints = SCORE_BALANCE.redChallengeClearBonus * mult;
-        const mover = updatedPlayers[state.currentPlayerIndex];
-        const shieldedByBarrier = mover.hasBarrier;
-
-        updatedPlayers = updatedPlayers.map((p, idx) =>
-          idx === state.currentPlayerIndex
-            ? {
-                ...p,
-                hasBarrier: false,
-                stats: { ...p.stats, redLandings: p.stats.redLandings + 1 },
-              }
-            : p
-        );
-
-        return {
-          ...state,
-          players: updatedPlayers,
-          phase: 'station_event',
-          lastMovePath: path,
-          reachablePaths: {},
-          usedPromptIds: [...state.usedPromptIds, prompt.id].slice(-30),
-          activeEvent: {
-            kind: 'red',
-            stationId: station.id,
-            stationName: station.name,
-            localDrink: station.localDrink,
-            prompt,
-            targetPlayerId: mover.id,
-            clearPoints,
-            passPenalty: SCORE_BALANCE.redChallengePassPenalty,
-            shieldedByBarrier,
-            canDelegate: !shieldedByBarrier && mover.hasDelegate && state.players.length > 1,
-          },
-          logs: [
-            makeLog(
-              state.currentTurn,
-              `❤️ ${currentPlayer.name}が赤マス「${station.name}」（${station.localDrink}）に停車！`
-            ),
-            ...state.logs,
-          ].slice(0, 40),
-        };
-      }
-
-      // 4. 黄マス（カード駅 or 20%で全員ミニイベント）
-      const ranked = rankPlayers(updatedPlayers);
-      const myRankIdx = Math.max(
-        0,
-        ranked.findIndex((r) => r.player.id === currentPlayer.id)
-      );
-
-      updatedPlayers = updatedPlayers.map((p, idx) =>
-        idx === state.currentPlayerIndex
-          ? {
-              ...p,
-              stats: { ...p.stats, yellowLandings: p.stats.yellowLandings + 1 },
-            }
-          : p
-      );
-
-      const triggerEveryoneEvent =
-        state.settings.enabledGenres.includes('everyone') && rng() < 0.22;
-
-      if (triggerEveryoneEvent) {
-        const prompt = pickPrompt(state, action.customPrompts, 'everyone', rng);
-        const bonus = SCORE_BALANCE.yellowMiniEventBonus * mult;
-        return {
-          ...state,
-          players: updatedPlayers,
-          phase: 'station_event',
-          lastMovePath: path,
-          reachablePaths: {},
-          usedPromptIds: [...state.usedPromptIds, prompt.id].slice(-30),
-          activeEvent: {
-            kind: 'yellow_event',
-            stationId: station.id,
-            stationName: station.name,
-            prompt,
-            bonusPoints: bonus,
-          },
-          logs: [
-            makeLog(
-              state.currentTurn,
-              `💛 ${currentPlayer.name}が黄マス「${station.name}」で全員イベントを発動！`
-            ),
-            ...state.logs,
-          ].slice(0, 40),
-        };
-      }
-
-      const drawnCard = drawWeightedCard(myRankIdx, updatedPlayers.length, rng);
-      const handFull = updatedPlayers[state.currentPlayerIndex].cards.length >= APP_CONFIG.maxHandSize;
-
-      return {
-        ...state,
-        players: updatedPlayers,
-        phase: 'station_event',
-        lastMovePath: path,
-        reachablePaths: {},
-        activeEvent: {
-          kind: 'yellow_card',
-          stationId: station.id,
-          stationName: station.name,
-          drawnCardId: drawnCard.id,
-          handFull,
-        },
-        logs: [
-          makeLog(
-            state.currentTurn,
-            `🃏 ${currentPlayer.name}が黄マス「${station.name}」で「${drawnCard.name}」を引いた！`
-          ),
-          ...state.logs,
-        ].slice(0, 40),
-      };
+    case 'CHOOSE_BRANCH': {
+      if (state.phase !== 'choose_branch' || state.remainingSteps <= 0) return state;
+      if (!state.branchOptions.includes(action.stationId)) return state;
+      return executeSingleStep(state, board, action.stationId, action.customPrompts, rng);
     }
 
     case 'DELEGATE_RED_PROMPT': {
@@ -721,7 +794,6 @@ export function gameReducer(
             copy[action.replaceCardIndex] = ev.drawnCardId;
             return { ...p, cards: copy };
           }
-          // replaceCardIndex 未指定なら新カードを捨てる
           return p;
         });
       }
