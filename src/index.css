@@ -50,7 +50,7 @@ button {
   width: 100%;
   max-width: var(--max-width);
   margin: 0 auto;
-  padding: 16px 16px 40px;
+  padding: 20px 16px 40px;
   flex: 1;
 }
 
@@ -576,27 +576,61 @@ button {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 10px;
+  gap: 12px;
   margin: 8px 0 12px;
+  min-height: 74px;
 }
 
 .die-face {
-  width: 56px;
-  height: 56px;
-  border-radius: 14px;
+  width: 60px;
+  height: 60px;
+  border-radius: 15px;
   border: 3px solid var(--color-border);
   background: #ffffff;
   color: #1f1b18;
   font-family: var(--font-display);
-  font-size: 1.7rem;
+  font-size: 1.85rem;
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  box-shadow: 0 4px 0 var(--color-border);
+  box-shadow: 0 5px 0 var(--color-border);
 }
 
 .die-rolling {
-  animation: diceShake 0.24s linear infinite;
+  background: var(--color-gold-bright);
+  animation: diceSpinShuffle 0.16s linear infinite;
+}
+
+.die-impact {
+  background: #ffffff;
+  color: var(--color-primary);
+  border-color: var(--color-primary);
+  box-shadow: 0 6px 0 var(--color-border), 0 0 0 6px rgba(255, 212, 59, 0.7);
+  animation: diceImpactBounce 0.48s cubic-bezier(0.22, 1.4, 0.36, 1) forwards;
+}
+
+.dice-impact-callout {
+  text-align: center;
+  font-family: var(--font-display);
+  font-size: 1.25rem;
+  color: var(--color-primary);
+  animation: impactTextPop 0.35s cubic-bezier(0.2, 1.4, 0.35, 1) forwards;
+}
+
+.branch-arrow-group {
+  cursor: pointer;
+}
+
+.branch-arrow-pulse {
+  animation: arrowPulse 0.85s ease-in-out infinite;
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+.step-bubble-pop {
+  animation: bubbleBob 0.45s ease-in-out infinite alternate;
+  transform-box: fill-box;
+  transform-origin: center bottom;
 }
 
 /* モーダル＆カットイン演出 */
@@ -810,6 +844,38 @@ button {
 @keyframes fadeIn {
   from { opacity: 0; }
   to { opacity: 1; }
+}
+
+@keyframes diceSpinShuffle {
+  0% { transform: rotate(0deg) scale(1.06) translateY(-3px); }
+  25% { transform: rotate(90deg) scale(0.95) translateY(2px); }
+  50% { transform: rotate(180deg) scale(1.08) translateY(-4px); }
+  75% { transform: rotate(270deg) scale(0.94) translateY(2px); }
+  100% { transform: rotate(360deg) scale(1.06) translateY(-3px); }
+}
+
+@keyframes diceImpactBounce {
+  0% { transform: scale(0.6) rotate(-14deg); }
+  38% { transform: scale(1.42) rotate(6deg); }
+  65% { transform: scale(0.9) rotate(-3deg); }
+  84% { transform: scale(1.12) rotate(1deg); }
+  100% { transform: scale(1) rotate(0deg); }
+}
+
+@keyframes impactTextPop {
+  0% { opacity: 0; transform: scale(0.65) translateY(6px); }
+  65% { opacity: 1; transform: scale(1.14) translateY(-2px); }
+  100% { opacity: 1; transform: scale(1) translateY(0); }
+}
+
+@keyframes arrowPulse {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.18); }
+}
+
+@keyframes bubbleBob {
+  from { transform: translateY(0px); }
+  to { transform: translateY(-4px); }
 }
 
 @keyframes pulsePop {

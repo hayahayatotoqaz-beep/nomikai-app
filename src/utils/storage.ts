@@ -3,7 +3,7 @@ import type { GameState } from '../engine/types';
 
 const KEYS = {
   CUSTOM_PROMPTS: 'nomitetsu_custom_prompts_v1',
-  SAVED_GAME: 'nomitetsu_saved_game_v1',
+  SAVED_GAME: 'nomitetsu_saved_game_v2',
   THEME: 'nomitetsu_theme_v1',
   MUTED: 'nomitetsu_muted_v1',
 } as const;
@@ -34,7 +34,12 @@ export function loadSavedGame(): GameState | null {
     const raw = localStorage.getItem(KEYS.SAVED_GAME);
     if (!raw) return null;
     const parsed = JSON.parse(raw) as GameState;
-    if (!parsed || !Array.isArray(parsed.players) || parsed.players.length < 2) {
+    if (
+      !parsed ||
+      !Array.isArray(parsed.players) ||
+      parsed.players.length < 2 ||
+      typeof parsed.remainingSteps !== 'number'
+    ) {
       return null;
     }
     return parsed;

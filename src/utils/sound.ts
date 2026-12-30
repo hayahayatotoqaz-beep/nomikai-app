@@ -53,14 +53,26 @@ class SoundManager {
     osc.stop(now + duration + 0.02);
   }
 
-  playDiceRoll() {
-    const freqs = [280, 340, 410, 320, 460, 520];
-    freqs.forEach((f, i) => this.playTone(f, 0.06, 'square', 0.08, i * 0.055));
+  playDiceTick() {
+    this.playTone(300 + Math.random() * 240, 0.04, 'square', 0.07, 0);
   }
 
+  playDiceRoll() {
+    const freqs = [280, 340, 410, 320, 460, 520];
+    freqs.forEach((f, i) => this.playTone(f, 0.055, 'square', 0.075, i * 0.055));
+  }
+
+  /** サイコロが「ドン！」と大きく弾んで止まる効果音 */
+  playDiceStop() {
+    this.playTone(170, 0.14, 'triangle', 0.22, 0);
+    this.playTone(523.25, 0.12, 'triangle', 0.16, 0.04);
+    this.playTone(783.99, 0.18, 'sine', 0.15, 0.09);
+  }
+
+  /** 1マスずつ「ポン」と跳ねる効果音 */
   playStep() {
-    this.playTone(440, 0.06, 'triangle', 0.12, 0);
-    this.playTone(587, 0.06, 'triangle', 0.08, 0.045);
+    this.playTone(460, 0.055, 'sine', 0.14, 0);
+    this.playTone(690, 0.08, 'triangle', 0.12, 0.045);
   }
 
   playBlue() {

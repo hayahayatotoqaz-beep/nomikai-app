@@ -131,4 +131,35 @@ describe('Game engine core rules & comeback mechanics', () => {
     expect(after[0].player.id).toBe('p-2');
     expect(after[0].points).toBeGreaterThan(before[0].points);
   });
+
+  it('moves 1 step at a time, counts down remainingSteps, and pauses at junctions', () => {
+    const initial = createInitialGameState(BASE_SETTINGS, BASE_PLAYERS, () => 0.5);
+    // s00 has 3 neighbors (s15, s01, c01), so rolling 3 should pause immediately for branch choice
+    const rolled = gameReducer(initial, { type: 'ROLL_DICE', forcedRolls: [3] }, () => 0.5);
+    expect(rolled.phase).toBe('choose_branch');
+    expect(rolled.remainingSteps).toBe(3);
+    expect(rolled.branchOptions).toEqual(['s15', 's01', 'c01']);
+
+    // Choose s01 (only 1 forward neighbor: s02) -> becomes stepping with 2 remaining
+    const step1 = gameReducer(rolled, { type: 'CHOOSE_BRANCH', stationId: 's01' }, () => 0.5);
+    expect(step1.players[0].stationId).toBe('s01');
+    expect(step1.remainingSteps).toBe(2);
+    expect(step1.phase).toBe('stepping');
+    expect(step1.stepTransition?.fromId).toBe('s00');
+    expect(step1.stepTransition?.toId).toBe('s01');
+
+    // Auto step forward to s02 (which branches to s03 and c01) -> pauses at choose_branch with 1 remaining
+    const step2 = gameReducer(step1, { type: 'STEP_FORWARD' }, () => 0.5);
+    expect(step2.players[0].stationId).toBe('s02');
+    expect(step2.remainingSteps).toBe(1);
+    expect(step2.phase).toBe('choose_branch');
+    expect(step2.branchOptions).toEqual(['s03', 'c01']);
+
+    // Final branch choice to s03 -> 0 remaining, lands on station_event
+    const step3 = gameReducer(step2, { type: 'CHOOSE_BRANCH', stationId: 's03' }, () => 0.5);
+    expect(step3.players[0].stationId).toBe('s03');
+    expect(step3.remainingSteps).toBe(0);
+    expect(step3.phase).toBe('station_event');
+    expect(step3.activeEvent).not.toBeNull();
+  });
 });

@@ -28,8 +28,23 @@ export function computeDistancesFrom(board: BoardMap, targetStationId: string): 
 }
 
 /**
- * 指定ステップ数でぴったり到達できる全駅とその移動経路を計算する。
- * 桃鉄と同様に、直前の駅への即Uターン（1歩戻ってすぐ戻る）は禁止して自然なルートにする。
+ * 現在駅から次の1マスとして進める隣接駅一覧を返す。
+ * 直前の駅（prevStationId）への即Uターンは除外し、行き止まりの場合のみ引き返しを許可する。
+ */
+export function getNextStepOptions(
+  board: BoardMap,
+  currentStationId: string,
+  prevStationId: string | null
+): string[] {
+  const stationById = buildStationMap(board);
+  const node = stationById.get(currentStationId);
+  if (!node) return [];
+  const forward = node.neighbors.filter((n) => n !== prevStationId);
+  return forward.length > 0 ? forward : [...node.neighbors];
+}
+
+/**
+ * 指定ステップ数でぴったり到達できる全駅とその移動経路を計算する（テスト・補助用）
  */
 export function computeReachablePaths(
   board: BoardMap,
@@ -61,7 +76,6 @@ export function computeReachablePaths(
       const candidates = validNeighbors.length > 0 ? validNeighbors : node.neighbors;
 
       for (const nextId of candidates) {
-        // 同じ(stationId, prevId)ペアの重複展開を枝刈りして高速化（新幹線18マスでも一瞬）
         const key = `${nextId}|${item.stationId}`;
         if (!nextMap.has(key)) {
           nextMap.set(key, {
