@@ -1,0 +1,124 @@
+/* ==========================================================================
+   のみ鉄！ デザイントークン（ここを編集するだけで全体の色や雰囲気を変更可能）
+   ========================================================================== */
+
+:root,
+[data-theme='pop'] {
+  /* フォント */
+  --font-display: 'Dela Gothic One', 'M PLUS Rounded 1c', sans-serif;
+  --font-body: 'M PLUS Rounded 1c', 'Hiragino Maru Gothic ProN', 'Meiryo', sans-serif;
+
+  /* ベース背景・紙面トーン（桃鉄風のにぎやかで視認性の高いボードゲーム調） */
+  --color-bg: #fff6df;
+  --color-bg-accent: #ffe9b8;
+  --color-surface: #ffffff;
+  --color-surface-muted: #fff1cc;
+  --color-board-bg: #e7f6d5;
+  --color-board-water: #cbeeff;
+  --color-board-land: #f6f1c9;
+
+  /* テキスト・枠線 */
+  --color-ink: #1f1b18;
+  --color-ink-muted: #5a5047;
+  --color-ink-inverse: #ffffff;
+  --color-border: #231d19;
+  --color-border-soft: rgba(35, 29, 25, 0.16);
+
+  /* ブランド・アクションカラー */
+  --color-primary: #e63946;
+  --color-primary-hover: #cf2836;
+  --color-primary-shadow: #9b1c26;
+
+  --color-secondary: #1d70b8;
+  --color-secondary-hover: #155a96;
+  --color-secondary-shadow: #0e3d66;
+
+  --color-gold: #f5b700;
+  --color-gold-bright: #ffd43b;
+  --color-gold-shadow: #b57e00;
+
+  --color-mint: #1ea870;
+  --color-mint-shadow: #126b46;
+
+  /* マス種別の色 */
+  --station-blue: #228be6;
+  --station-blue-light: #d0ebff;
+  --station-red: #fa5252;
+  --station-red-light: #ffe3e3;
+  --station-yellow: #fab005;
+  --station-yellow-light: #fff3bf;
+  --station-goal: #ff922b;
+  --station-goal-ring: #ffd43b;
+  --station-start: #20c997;
+
+  /* 路線カラー */
+  --rail-track: #3b332e;
+  --rail-tie: #ffffff;
+  --rail-highlight: #ff922b;
+
+  /* 角丸・シャドウ（ボードゲーム駒・看板風の立体感） */
+  --radius-sm: 10px;
+  --radius-md: 16px;
+  --radius-lg: 22px;
+  --radius-pill: 999px;
+
+  --shadow-card: 0 4px 0 var(--color-border), 0 8px 20px rgba(35, 29, 25, 0.12);
+  --shadow-card-sm: 0 3px 0 var(--color-border);
+  --shadow-btn: 0 4px 0 var(--color-border);
+  --shadow-btn-pressed: 0 1px 0 var(--color-border);
+
+  /* レイアウト */
+  --max-width: 1120px;
+  --border-width: 2.5px;
+}
+
+/* 夜の居酒屋モード（暗い店内でも目に優しい提灯カラー・ワンクリックで切替可能） */
+[data-theme='izakaya'] {
+  --color-bg: #1c1917;
+  --color-bg-accent: #292524;
+  --color-surface: #27221f;
+  --color-surface-muted: #352e29;
+  --color-board-bg: #232a24;
+  --color-board-water: #192b36;
+  --color-board-land: #2d2a22;
+
+  --color-ink: #faf3e6;
+  --color-ink-muted: #c8bcb0;
+  --color-ink-inverse: #1c1917;
+  --color-border: #0e0c0b;
+  --color-border-soft: rgba(250, 243, 230, 0.16);
+
+  --color-primary: #ef4444;
+  --color-primary-hover: #dc2626;
+  --color-primary-shadow: #7f1d1d;
+
+  --color-secondary: #38bdf8;
+  --color-secondary-hover: #0ea5e9;
+  --color-secondary-shadow: #075985;
+
+  --color-gold: #f59e0b;
+  --color-gold-bright: #fbbf24;
+  --color-gold-shadow: #92400e;
+
+  --color-mint: #34d399;
+  --color-mint-shadow: #065f46;
+
+  --station-blue: #38bdf8;
+  --station-blue-light: #16374a;
+  --station-red: #f87171;
+  --station-red-light: #471d1d;
+  --station-yellow: #fbbf24;
+  --station-yellow-light: #453411;
+  --station-goal: #fb923c;
+  --station-goal-ring: #fde047;
+  --station-start: #34d399;
+
+  --rail-track: #e7dec8;
+  --rail-tie: #27221f;
+  --rail-highlight: #fbbf24;
+
+  --shadow-card: 0 4px 0 #090807, 0 10px 24px rgba(0, 0, 0, 0.45);
+  --shadow-card-sm: 0 3px 0 #090807;
+  --shadow-btn: 0 4px 0 #090807;
+  --shadow-btn-pressed: 0 1px 0 #090807;
+}
